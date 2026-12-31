@@ -38,6 +38,16 @@
   .en-word { font-size: 35px; font-weight: 700; line-height: 1.2; word-break: break-word; margin-bottom: 8px; min-height: 42px; }
   .phonetic { font-size: 18px; opacity: 0.85; margin-bottom: 10px; font-style: italic; }
   .zh-word { font-size: 21px; line-height: 1.4; opacity: 0.95; min-height: 28px; }
+.zh-row { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.zh-edit { flex: 0 0 auto; width: 27px; height: 27px; padding: 0; border-radius: 9px;
+  border: 1px solid rgba(255,255,255,0.26); background: rgba(255,255,255,0.13);
+  color: #fff; font-size: 13px; line-height: 1; cursor: pointer; opacity: 0.55;
+  transition: opacity .15s, background .15s; }
+.zh-edit:hover { opacity: 1; background: rgba(255,255,255,0.26); }
+.zh-word[contenteditable="true"] { outline: 2px solid #ffd166; outline-offset: 3px;
+  border-radius: 8px; background: rgba(0,0,0,0.18); padding: 2px 8px; min-width: 110px; cursor: text; }
+.zh-src { font-size: 11px; opacity: 0.55; margin-top: 4px; letter-spacing: 0.3px; }
+.zh-src:empty { display: none; }
   .zh-word.blurred { filter: blur(8px); user-select: none; }
   .badges { margin-top: 11px; display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
   .badge { font-size: 12px; padding: 3px 10px; border-radius: 20px; background: rgba(255,255,255,0.22); }
@@ -192,7 +202,11 @@
       <div class="en-word" id="cardPeekHint" style="display:none;font-size:17px;opacity:0.7;">🔊 听音频，回忆单词和意思</div>
       <div class="en-word" id="enWord">-</div>
       <div class="phonetic" id="phonetic">-</div>
-      <div class="zh-word" id="zhWord">-</div>
+      <div class="zh-row" id="zhRow">
+        <div class="zh-word" id="zhWord">-</div>
+        <button class="zh-edit" id="zhEditBtn" title="修改中文释义">✎</button>
+      </div>
+      <div class="zh-src" id="zhSrc"></div>
       <div class="badges">
         <span class="badge" id="playsBadge">🎧 听过 0 遍</span>
         <span class="badge" id="quizBadge">✅ 0/0</span>
@@ -492,6 +506,16 @@
     </div>
 
     <div class="panel">
+      <h2>✎ 中文释义</h2>
+      <div class="hint">释义优先取课本原词表。看到不合适的，在学习卡片上点 ✎ 直接改，改完立刻生效。</div>
+      <div class="row" style="margin-top:8px;">
+        <button class="btn-small primary" id="exportZhBtn">导出释义修改</button>
+        <button class="btn-small" id="clearZhBtn">还原成课本释义</button>
+      </div>
+      <div class="hint" style="margin-top:6px;">导出的 JSON 拖到电脑的「改释义.bat」上，就能写回词库并发布，所有设备同步更新。</div>
+    </div>
+
+    <div class="panel">
       <h2>💾 数据备份</h2>
       <div class="hint">所有数据存在本浏览器。换手机/清缓存前务必导出备份；换设备后导入恢复。</div>
       <div class="row">
@@ -758,7 +782,8 @@ function defaultStore() {
     unit:w.unit||PRESET_UNIT, source:"", note:"", importDate:w.date||PRESET_DATE,
     plays:0, correct:0, wrong:0, mastered:false, builtin:true,
     inList:true, wrongPool:false, wrongStreak:0,
-    followCount:0, followBest:0, followStars:0
+    followCount:0, followBest:0, followStars:0,
+    zhRev:w.zhRev||1, zhEdited:false
   }));
   return {
     version:8, words, nextId:words.length+1,
@@ -774,7 +799,7 @@ function defaultStore() {
 function normalizeWord(w) {
   const base = {id:0,key:null,en:"",ph:"",zh:"",unit:"未分类",source:"",note:"",importDate:"",
     plays:0,correct:0,wrong:0,mastered:false,builtin:false,inList:true,wrongPool:false,wrongStreak:0,
-    followCount:0,followBest:0,followStars:0};
+    followCount:0,followBest:0,followStars:0,zhRev:1,zhEdited:false};
   const o = Object.assign(base, w);
   if (o.unit === "") o.unit = "未分类";
   return o;
@@ -832,7 +857,8 @@ function loadStore() {
           en:p.en, ph:p.ph, zh:p.zh, unit:p.unit||PRESET_UNIT, source:"", note:"",
           importDate:p.date||PRESET_DATE,
           plays:0,correct:0,wrong:0,mastered:false,builtin:true,inList:true,
-          wrongPool:false,wrongStreak:0,followCount:0,followBest:0,followStars:0
+          wrongPool:false,wrongStreak:0,followCount:0,followBest:0,followStars:0,
+          zhRev:p.zhRev||1, zhEdited:false
         });
         existSet.add(nk); syncedSet.add(nk); added++;
       });
@@ -842,6 +868,21 @@ function loadStore() {
         window.__newWords = added;
         __storeChanged = true;
       }
+    }
+    // v9：释义修订同步 —— 词库端改了释义（zhRev 变大）就推给老用户；
+    // 用户自己动手改过的（zhEdited）不动，尊重他的选择
+    {
+      const byKey = new Map();
+      s.words.forEach(w => byKey.set(normEn(w.en), w));
+      let fixed = 0;
+      PRESET.forEach(p => {
+        const w = byKey.get(normEn(p.en));
+        if (!w || w.zhEdited) return;
+        const rev = p.zhRev || 1;
+        if (rev > (w.zhRev || 1)) { w.zh = p.zh; w.zhRev = rev; fixed++; }
+        else if (!w.zhRev) w.zhRev = 1;
+      });
+      if (fixed) { s.version = Math.max(s.version||0, 9); __storeChanged = true; }
     }
     if (!s.daily.follow && s.daily.follow!==0) s.daily.follow=0;
     let maxId = 0;
@@ -1052,6 +1093,22 @@ function studyPlayCurrent(){
   if(pos<0) pos=0;
   studyPos=pos; studyPlay(q[pos],pos,'full');
 }
+/* 释义来源：课本 / 你自己改的 —— 一眼看出这条能不能信 */
+function shortBook(b){
+  return (b||'').replace(/单词表$/,'').replace(/^PEP人教版|^人教版|^人教/,'')
+    .replace(/小学英语|初中英语|高中英语/,'').replace(/（[^）]*）/g,'')
+    .replace(/\s+/g,'').trim();
+}
+function renderZhSrc(w){
+  const el=document.getElementById('zhSrc');
+  if(!el) return;
+  if(!w){ el.textContent=''; return; }
+  if(w.zhEdited) el.textContent='✏️ 你改的';
+  else if(w.zhSrc==='textbook'){
+    const b=shortBook(w.book);
+    el.textContent='📖 课本'+(b?'·'+b:'');
+  } else el.textContent='';
+}
 function renderStudyCard(){
   const q=studyQueue();
   const enEl=document.getElementById('enWord');
@@ -1059,6 +1116,7 @@ function renderStudyCard(){
     enEl.textContent='学习清单为空';
     document.getElementById('phonetic').textContent='';
     document.getElementById('zhWord').textContent='请点「📋 选择单词」';
+    document.getElementById('zhSrc').textContent='';
     document.getElementById('progress').textContent='已选 0 个';
     document.getElementById('dots').innerHTML='';
     document.getElementById('dictActions').style.display='none';
@@ -1073,6 +1131,7 @@ function renderStudyCard(){
   document.getElementById('phonetic').textContent=w.ph||'';
   const zhEl=document.getElementById('zhWord');
   zhEl.textContent=w.zh||'（未填写中文释义）';
+  renderZhSrc(w);
   const dict=store.settings.dictation;
   const mode=store.settings.cardMode||'full';
   const isHideAll=mode==='hideAll';
@@ -1083,7 +1142,7 @@ function renderStudyCard(){
   enEl.classList.toggle('hidden', !showEn);
   document.getElementById('phonetic').classList.toggle('hidden', !showPh);
   document.getElementById('cardPeekHint').style.display=(isHideAll&&!cardPeek)?'':'none';
-  zhEl.classList.toggle('hidden', !showZh);
+  document.getElementById('zhRow').classList.toggle('hidden', !showZh);
   zhEl.classList.remove('blurred');
   const showBtn=document.getElementById('showAnswerBtn');
   showBtn.classList.toggle('hidden', !isHideAll);
@@ -1321,6 +1380,43 @@ document.getElementById('starBtn').onclick=()=>{
   const w=studyQueue()[studyPos];
   if(w){ w.mastered=!w.mastered; saveStore(); renderStudyCard(); }
 };
+
+/* ============ 中文释义：卡片上直接改 ============ */
+function startZhEdit(){
+  const w=studyQueue()[studyPos];
+  const zhEl=document.getElementById('zhWord');
+  if(!w||zhEl.isContentEditable) return;
+  zhEl.dataset.old=w.zh||'';
+  zhEl.textContent=w.zh||'';
+  zhEl.contentEditable='true';
+  zhEl.setAttribute('spellcheck','false');
+  zhEl.focus();
+  try{
+    const r=document.createRange(); r.selectNodeContents(zhEl);
+    const s=getSelection(); s.removeAllRanges(); s.addRange(r);
+  }catch(e){}
+  zhEl.onkeydown=e=>{
+    if(e.key==='Enter'){ e.preventDefault(); zhEl.blur(); }
+    else if(e.key==='Escape'){ zhEl.dataset.cancel='1'; zhEl.blur(); }
+  };
+  zhEl.onblur=()=>commitZhEdit(w, zhEl);
+}
+function commitZhEdit(w, zhEl){
+  zhEl.contentEditable='false';
+  zhEl.removeAttribute('spellcheck');
+  zhEl.onkeydown=null; zhEl.onblur=null;
+  const cancelled=zhEl.dataset.cancel==='1';
+  delete zhEl.dataset.cancel;
+  const old=zhEl.dataset.old||'';
+  const v=cancelled?old:(zhEl.textContent||'').replace(/\s+/g,' ').trim();
+  if(!cancelled && v!==old){
+    w.zh=v; w.zhEdited=true; saveStore();
+    if(v) showToast('已改好（去「我的」可导出同步）');
+  }
+  zhEl.textContent=v||'（未填写中文释义）';
+  renderZhSrc(w);
+}
+document.getElementById('zhEditBtn').onclick=startZhEdit;
 document.getElementById('restartBtn').onclick=()=>{
   const q=studyQueue(); if(!q.length){ showToast('学习清单为空'); return; }
   studyPos=0; studyPlay(q[0],0,'full');
@@ -2297,6 +2393,29 @@ function printWords(blank){
 }
 document.getElementById('printFullBtn').onclick=()=>printWords(false);
 document.getElementById('printBlankBtn').onclick=()=>printWords(true);
+
+/* 释义修改：导出 / 还原 */
+document.getElementById('exportZhBtn').onclick=()=>{
+  const items=store.words.filter(w=>w.zhEdited).map(w=>({en:w.en, zh:w.zh}));
+  if(!items.length){ showToast('还没有改过释义'); return; }
+  downloadText('释义修改_'+todayStr()+'.json',
+    JSON.stringify({type:'zh-edit', date:todayStr(), words:items}, null, 1));
+  showToast(`已导出 ${items.length} 条，拖到电脑的「改释义.bat」`);
+};
+document.getElementById('clearZhBtn').onclick=async()=>{
+  const changed=store.words.filter(w=>w.zhEdited);
+  if(!changed.length){ showToast('没有改过的释义'); return; }
+  if(!await confirmDlg(`把 ${changed.length} 个词的释义还原成课本原文？（你改的内容会丢掉）`,'还原文稿','还原')) return;
+  const map={}; (PRESET||[]).forEach(p=>map[normEn(p.en)]=p.zh);
+  changed.forEach(w=>{
+    const k=normEn(w.en);
+    if(map[k]) w.zh=map[k];
+    w.zhEdited=false;
+  });
+  saveStore(); renderStudyCard();
+  if(typeof renderList==='function') renderList();
+  showToast(`已还原 ${changed.length} 个词的课本释义`);
+};
 
 /* 备份 */
 function downloadText(filename, text, mime){
